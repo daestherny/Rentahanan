@@ -3,12 +3,54 @@
 RENtahanan is a Flutter apartment-management prototype backed by on-device
 SQLite.
 
+The Supabase migration is in progress. The current app still stores accounts
+and rental records on the device; it does not yet provide the shared four-role
+system or email OTP recovery described in `SYSTEM_LAPSE_PLAN.md`.
+
 ## Run
 
 ```powershell
 flutter pub get
 flutter run
 ```
+
+## Android release signing
+
+Keep the existing Android application ID and iOS bundle ID when publishing an
+update to the existing app. Android release builds require the original upload
+keystore and these environment variables:
+
+```text
+RENTAHANAN_KEYSTORE_PATH
+RENTAHANAN_KEYSTORE_PASSWORD
+RENTAHANAN_KEY_ALIAS
+RENTAHANAN_KEY_PASSWORD
+```
+
+Keep the keystore and passwords outside this repository. A new signing key may
+prevent an update to the published Android app.
+
+## Supabase development
+
+The checked-in migrations can be applied to a disposable local Supabase stack
+with `supabase start` followed by `supabase db reset`. This requires a running
+Docker daemon. The guest request migration uses Supabase Auth email confirmation,
+so keep email confirmation enabled while testing guest signup.
+
+For hosted Auth, add `com.example.rentahanan://login-callback/` to
+**Authentication > URL Configuration > Redirect URLs**. The **Confirm signup**
+email template must use `{{ .ConfirmationURL }}` so the link verifies the email
+and returns to the app. Supply `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY`
+with `--dart-define` when running the app. A new guest enters an email and
+password on the viewing request form, follows the emailed link, then returns to
+the form and submits the request. If the app restarted, the guest can select
+the room again and enter the same email and password.
+
+The first superadmin must verify their email as a normal Auth user, then be
+promoted once by a service-role database session using
+`public.bootstrap_superadmin(auth_user_id)`. Use `supabase db query --local` for
+local testing, or a linked CLI database connection for a hosted project. Never
+call this function from the Flutter client or expose a service-role key there.
 
 ## Supabase migration status
 
@@ -44,7 +86,8 @@ should not be copied; users will need to establish Supabase Auth passwords.
   landlord names, contact details, email addresses, and passwords. Landlords
   sign in with their assigned ID and password.
 - **Guest:** Browse available rooms without signing in, choose **View**, and
-  submit a request with a name, password, and viewing schedule. The request
+  enter a name, email, password, and viewing schedule. First-time guests must
+  follow the Supabase email verification link before submitting. The request
   creates a Guest ID and opens the limited Guest dashboard. Guests can browse
   again while signed in and submit more requests under that same Guest ID; the
   Home, My Request, and Profile tabs show room-request updates and schedules

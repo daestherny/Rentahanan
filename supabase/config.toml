@@ -12,6 +12,7 @@ major_version = 15
 [auth]
 enabled = true
 site_url = "http://localhost:3000"
+additional_redirect_urls = ["com.example.rentahanan://login-callback/"]
 enable_signup = true
 
 [auth.email]

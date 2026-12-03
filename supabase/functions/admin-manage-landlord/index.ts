@@ -152,9 +152,23 @@ Deno.serve(async (request) => {
       }, { status: 400, headers: corsHeaders });
     }
 
+    const { error: guestCleanupError } = await admin
+      .from("guest_accounts")
+      .delete()
+      .eq("auth_user_id", created.user.id);
+    if (guestCleanupError) {
+      console.error("Could not clear temporary signup profile:", guestCleanupError);
+      await admin.auth.admin.deleteUser(created.user.id);
+      return Response.json({ error: "Could not prepare landlord account." }, {
+        status: 500,
+        headers: corsHeaders,
+      });
+    }
+
     const { data: profile, error: profileUpdateError } = await admin
       .from("profiles")
-      .update({
+      .insert({
+        auth_user_id: created.user.id,
         role: "landlord",
         name,
         email,
@@ -163,7 +177,6 @@ Deno.serve(async (request) => {
         tenant_code: null,
         activated: true,
       })
-      .eq("auth_user_id", created.user.id)
       .select("id")
       .single();
     if (profileUpdateError || !profile) {

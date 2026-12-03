@@ -4,7 +4,26 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val releaseSigningVariables = listOf(
+    "RENTAHANAN_KEYSTORE_PATH",
+    "RENTAHANAN_KEYSTORE_PASSWORD",
+    "RENTAHANAN_KEY_ALIAS",
+    "RENTAHANAN_KEY_PASSWORD",
+)
+if (gradle.startParameter.taskNames.any { it.contains("release", ignoreCase = true) }) {
+    val missing = releaseSigningVariables.filter { System.getenv(it).isNullOrBlank() }
+    require(missing.isEmpty()) { "Missing release signing environment variables: ${missing.joinToString()}" }
+}
+
 android {
+    signingConfigs {
+        create("production") {
+            storeFile = System.getenv("RENTAHANAN_KEYSTORE_PATH")?.let { file(it) }
+            storePassword = System.getenv("RENTAHANAN_KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("RENTAHANAN_KEY_ALIAS")
+            keyPassword = System.getenv("RENTAHANAN_KEY_PASSWORD")
+        }
+    }
     namespace = "com.example.rentahanan_sqlite_final"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
@@ -31,9 +50,7 @@ android {
 
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("production")
         }
     }
 }

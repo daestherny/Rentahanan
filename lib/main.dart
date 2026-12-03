@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'database_service.dart';
 import 'supabase_config.dart';
@@ -124,6 +125,25 @@ class WelcomePage extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(height: 28),
+                      if (SupabaseConfig.isConfigured)
+                        StreamBuilder<AuthState>(
+                          stream: SupabaseConfig.client.auth.onAuthStateChange,
+                          builder: (context, snapshot) {
+                            final user = SupabaseConfig.client.auth.currentUser;
+                            if (user?.emailConfirmedAt == null ||
+                                user?.userMetadata?['account_type'] != 'guest') {
+                              return const SizedBox.shrink();
+                            }
+                            return const Padding(
+                              padding: EdgeInsets.only(bottom: 12),
+                              child: Text(
+                                'Email verified. Choose a room to submit your viewing request.',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(color: deepGreen),
+                              ),
+                            );
+                          },
+                        ),
                       PrimaryButton(
                         text: 'Login',
                         icon: Icons.login_rounded,
@@ -1814,6 +1834,7 @@ Future<TimeOfDay?> _pickViewingTime(
 
 class _GuestViewingRequestPageState extends State<GuestViewingRequestPage> {
   final name = TextEditingController();
+  final email = TextEditingController();
   final password = TextEditingController();
   DateTime? date;
   TimeOfDay? time;
@@ -1887,8 +1908,10 @@ class _GuestViewingRequestPageState extends State<GuestViewingRequestPage> {
   Future<void> _submit() async {
     final guest = widget.guest;
     if (guest == null &&
-        (name.text.trim().isEmpty || password.text.length < 6)) {
-      _message('Enter your name and a password with at least 6 characters.');
+        (name.text.trim().isEmpty ||
+            !_isSupportedAccountEmail(email.text) ||
+            password.text.length < 6)) {
+      _message('Enter your name, Gmail/Yahoo/Outlook email, and a password of at least 6 characters.');
       return;
     }
     if (date == null || time == null) {
@@ -1910,6 +1933,8 @@ class _GuestViewingRequestPageState extends State<GuestViewingRequestPage> {
     }
     setState(() => _saving = true);
     try {
+      if (guest == null && !(await _verifyGuestEmail())) return;
+      if (!mounted) return;
       final account = await DatabaseService.instance.createGuestViewingRequest(
         name: guest?['name']?.toString() ?? name.text,
         password: guest == null ? password.text : null,
@@ -1955,6 +1980,8 @@ class _GuestViewingRequestPageState extends State<GuestViewingRequestPage> {
         ),
         (_) => false,
       );
+    } on AuthException catch (error) {
+      _message(error.message);
     } on StateError catch (error) {
       _message(switch (error.message) {
         'ROOM_NOT_AVAILABLE' => 'This unit is no longer available.',
@@ -1981,7 +2008,64 @@ class _GuestViewingRequestPageState extends State<GuestViewingRequestPage> {
     }
   }
 
+  Future<bool> _verifyGuestEmail() async {
+    if (!SupabaseConfig.isConfigured) {
+      _message('Supabase email verification is not configured.');
+      return false;
+    }
+    final auth = SupabaseConfig.client.auth;
+    final address = email.text.trim().toLowerCase();
+    if (auth.currentUser?.email?.toLowerCase() == address &&
+        auth.currentUser?.emailConfirmedAt != null) {
+      return _hasGuestAccount();
+    }
+    try {
+      final response = await auth.signInWithPassword(
+        email: address,
+        password: password.text,
+      );
+      if (response.user?.emailConfirmedAt != null) {
+        return _hasGuestAccount();
+      }
+      _message('Open the verification link in your email, then try again.');
+      return false;
+    } on AuthApiException catch (error) {
+      if (error.code == 'email_not_confirmed') {
+        _message('Open the verification link in your email, then try again.');
+        return false;
+      }
+      if (error.code != 'invalid_credentials') rethrow;
+    }
+    final response = await auth.signUp(
+      email: address,
+      password: password.text,
+      emailRedirectTo: SupabaseConfig.authRedirectUrl,
+      data: {'name': name.text.trim(), 'account_type': 'guest'},
+    );
+    if (response.session != null) {
+      await auth.signOut();
+      _message('Email confirmation must be enabled in Supabase Auth.');
+      return false;
+    }
+    _message('If this is a new account, check $address for the verification link. Then return and submit your viewing request.');
+    return false;
+  }
+
+  Future<bool> _hasGuestAccount() async {
+    final user = SupabaseConfig.client.auth.currentUser;
+    if (user == null) return false;
+    final guestAccount = await SupabaseConfig.client
+        .from('guest_accounts')
+        .select('id')
+        .eq('auth_user_id', user.id)
+        .maybeSingle();
+    if (guestAccount != null) return true;
+    _message('This email is not registered as a guest account.');
+    return false;
+  }
+
   void _message(String message) {
+    if (!mounted) return;
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text(message)));
   }
@@ -1989,6 +2073,7 @@ class _GuestViewingRequestPageState extends State<GuestViewingRequestPage> {
   @override
   void dispose() {
     name.dispose();
+    email.dispose();
     password.dispose();
     super.dispose();
   }
@@ -2038,6 +2123,12 @@ class _GuestViewingRequestPageState extends State<GuestViewingRequestPage> {
                       controller: name,
                       textCapitalization: TextCapitalization.words,
                       decoration: const InputDecoration(labelText: 'Your name'),
+                    ),
+                    TextField(
+                      controller: email,
+                      keyboardType: TextInputType.emailAddress,
+                      autofillHints: const [AutofillHints.email],
+                      decoration: const InputDecoration(labelText: 'Email address'),
                     ),
                     TextField(
                       controller: password,
@@ -2485,11 +2576,26 @@ class _GuestStatusDashboardState extends State<GuestStatusDashboard> {
         const SizedBox(height: 10),
         SecondaryButton(
           text: 'Log out',
-          onPressed: () => Navigator.pushAndRemoveUntil(
-            context,
-            MaterialPageRoute(builder: (_) => const WelcomePage()),
-            (_) => false,
-          ),
+          onPressed: () async {
+            if (SupabaseConfig.isConfigured) {
+              try {
+                await SupabaseConfig.client.auth.signOut();
+              } on AuthException catch (error) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text(error.message)),
+                  );
+                }
+                return;
+              }
+            }
+            if (!context.mounted) return;
+            Navigator.pushAndRemoveUntil(
+              context,
+              MaterialPageRoute(builder: (_) => const WelcomePage()),
+              (_) => false,
+            );
+          },
         ),
       ],
     );
